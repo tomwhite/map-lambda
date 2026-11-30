@@ -155,9 +155,14 @@ struct Started {
 }
 
 impl Started {
-    /// Partition `k` holds `inputs[k::count]`.
-    fn place(&self, partition: usize, index: usize) -> usize {
-        partition + index * self.count
+    /// Partition `k` holds `inputs[k::count]`. Refuses an index the
+    /// partition doesn't have.
+    fn place(&self, partition: usize, index: usize) -> Result<usize, Error> {
+        let inputs = self.expected[partition];
+        if index >= inputs {
+            return Err(Error::IndexOutOfRange { index, inputs });
+        }
+        Ok(partition + index * self.count)
     }
 
     fn record<T>(&self, record: T) -> Record<T> {
@@ -181,15 +186,15 @@ impl Started {
         if let Some(error) = first_error {
             return Err(Error::PartitionFailed(error));
         }
-        Ok(invocation_stats
+        invocation_stats
             .into_iter()
             .map(|stats| {
-                self.record(InvocationStats {
-                    index: self.place(partition, stats.index),
+                Ok(self.record(InvocationStats {
+                    index: self.place(partition, stats.index)?,
                     ..stats
-                })
+                }))
             })
-            .collect())
+            .collect()
     }
 
     /// Every dispatcher's summary, stamped, and whether each did all of
@@ -266,6 +271,7 @@ pub(crate) fn events(
     Ok(Box::pin(try_stream! {
         let mut summaries: Vec<Option<DispatcherStats>> = vec![None; started.count];
         let mut succeeded = vec![0; started.count];
+        let mut delivered = vec![false; started.expected.iter().sum()];
         while let Some((partition, frame)) = arriving.next().await {
             match frame? {
                 Frame::Completed(Completed {
@@ -278,18 +284,32 @@ pub(crate) fn events(
                     let invocation_stats = started.progress(partition, first_error, invocation_stats)?;
                     succeeded[partition] += n;
                     let place = |index: usize| started.place(partition, index);
+                    // Checked whole before any of the frame is yielded.
+                    let outputs = outputs
+                        .into_iter()
+                        .map(|output| {
+                            let index = place(output.index)?;
+                            if std::mem::replace(&mut delivered[index], true) {
+                                return Err(Error::DeliveredTwice { index });
+                            }
+                            Ok((index, output.value))
+                        })
+                        .collect::<Result<Vec<_>, Error>>()?;
+                    let states = states
+                        .into_iter()
+                        .map(|combined| {
+                            let indexes = combined
+                                .indexes
+                                .into_iter()
+                                .map(place)
+                                .collect::<Result<Vec<_>, Error>>()?;
+                            Ok((indexes, combined.state))
+                        })
+                        .collect::<Result<Vec<_>, Error>>()?;
                     yield Event::Completed {
                         succeeded: n,
-                        outputs: outputs
-                            .into_iter()
-                            .map(|output| (place(output.index), output.value))
-                            .collect(),
-                        states: states
-                            .into_iter()
-                            .map(|combined| {
-                                (combined.indexes.into_iter().map(place).collect(), combined.state)
-                            })
-                            .collect(),
+                        outputs,
+                        states,
                         invocation_stats,
                     };
                 }

@@ -276,6 +276,25 @@ mod tests {
     }
 
     #[test]
+    fn a_state_covering_an_index_outside_its_partition_is_refused() {
+        let (_, ended, _) = run([
+            partition(&[combined(&[0, 2], json!(1))]),
+            partition(&[combined(&[0, 1], json!(1))]),
+        ]);
+
+        assert!(
+            matches!(
+                ended,
+                Err(Error::IndexOutOfRange {
+                    index: 2,
+                    inputs: 2
+                })
+            ),
+            "{ended:?}"
+        );
+    }
+
+    #[test]
     fn an_input_that_reached_no_state_is_refused() {
         let (_, ended, _) = run([
             partition(&[combined(&[0], json!(1))]),

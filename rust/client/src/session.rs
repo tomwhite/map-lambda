@@ -528,4 +528,56 @@ mod tests {
             "{error}"
         );
     }
+
+    /// One dispatcher's `frames` through a map of `inputs` inputs: what it
+    /// yielded, and how it ended.
+    fn mapped(frames: &[Value], inputs: usize) -> (Vec<usize>, Result<(), Error>) {
+        let session = Session::new(sending(frames), None).with_settings(one_dispatcher());
+        let inputs = (0..inputs).map(|i| json!(i)).collect();
+        let mut outputs = session
+            .map_unordered("worker", inputs, "i", Map::new())
+            .expect("starts")
+            .outputs();
+        let mut yielded = Vec::new();
+        let ended = block_on(async {
+            while let Some(output) = outputs.next().await {
+                yielded.push(output?.0);
+            }
+            Ok(())
+        });
+        (yielded, ended)
+    }
+
+    fn output(index: usize) -> Value {
+        json!({"Completed": {
+            "succeeded": 1, "outputs": [{"index": index, "value": "a"}],
+            "invocation_stats": [], "first_error": null,
+        }})
+    }
+
+    #[test]
+    fn an_output_sent_twice_is_yielded_once_then_fails_the_call() {
+        let (yielded, ended) = mapped(&[output(0), output(0), summary(1)], 1);
+        assert_eq!(yielded, [0]);
+        assert!(
+            matches!(ended, Err(Error::DeliveredTwice { index: 0 })),
+            "{ended:?}"
+        );
+    }
+
+    #[test]
+    fn an_output_outside_its_partition_fails_the_call() {
+        let (yielded, ended) = mapped(&[output(2), summary(2)], 2);
+        assert!(yielded.is_empty());
+        assert!(
+            matches!(
+                ended,
+                Err(Error::IndexOutOfRange {
+                    index: 2,
+                    inputs: 2
+                })
+            ),
+            "{ended:?}"
+        );
+    }
 }
