@@ -580,4 +580,11 @@ mod tests {
             "{ended:?}"
         );
     }
+
+    #[test]
+    fn a_frame_after_the_summary_fails_the_call() {
+        let (yielded, ended) = mapped(&[output(0), summary(1), summary(1)], 1);
+        assert_eq!(yielded, [0]);
+        assert!(matches!(ended, Err(Error::AfterSummary)), "{ended:?}");
+    }
 }

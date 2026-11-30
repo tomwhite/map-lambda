@@ -410,6 +410,9 @@ fn frames(
         let mut finished = false;
         while let Some(chunk) = chunks.next().await {
             for frame in framer.push(&chunk?)? {
+                if finished {
+                    Err(Error::AfterSummary)?;
+                }
                 finished |= matches!(frame, Frame::Summary(_));
                 yield frame;
             }
