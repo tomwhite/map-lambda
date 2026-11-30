@@ -44,7 +44,7 @@ class Session:
 
     dispatchers: int | Literal["auto"] = "auto"
     """
-    The number of dispatchers the inputs are partitioned across.
+    The requested number of dispatchers the inputs are partitioned across.
 
     `"auto"` uses the fewest number of dispatchers that respects AWS Lambda
     limits.
@@ -72,7 +72,9 @@ class Session:
     dispatcher_stats: list[dict[str, Any]] | None = None
     """
     Pass a list to collect stats for the dispatchers - one record per
-    dispatcher invocation. A call stops at its first failed invocation
+    actual dispatcher invocation. Note that there may be fewer dispatcher
+    invocations than requested (if there are fewer inputs than dispatchers).
+    A call stops at its first failed invocation
     without waiting for these, so it collects none. Each record holds:
 
     * `req_id` - AWS's id for the dispatcher's own invocation, for finding
