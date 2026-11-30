@@ -64,6 +64,9 @@ pub enum Error {
     #[error("input {index}'s output was sent twice")]
     DeliveredTwice { index: usize },
 
+    #[error("a dispatcher sent a frame after its summary, which ends its stream")]
+    AfterSummary,
+
     #[error("input {index} was combined into two states, so merging them would count it twice")]
     CoveredTwice { index: usize },
 
