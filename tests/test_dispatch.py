@@ -387,3 +387,20 @@ def test_an_output_for_an_input_the_partition_does_not_have_raises():
 
     with pytest.raises(RuntimeError, match="index 2 for a partition of 2"):
         _map(invoker, ["x", "y"], dispatchers=1)
+
+
+def test_a_float_comes_back_exactly_as_the_worker_wrote_it():
+    """17 significant digits, which a fast float parser can read one ULP off."""
+    value = 4.4444444440444444e29
+    invoker = RecordingInvoker(
+        [
+            [
+                completed(succeeded=1, outputs=[{"index": 0, "value": {"f": value}}]),
+                {"Summary": dispatcher_summary(1)},
+            ]
+        ]
+    )
+
+    [(_, output)] = _map(invoker, ["x"], dispatchers=1)
+
+    assert output["f"] == value

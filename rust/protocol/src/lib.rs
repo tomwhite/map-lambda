@@ -177,7 +177,7 @@ pub struct DispatcherStats {
 #[cfg(test)]
 mod tests {
     use super::{Combined, Completed, DispatcherStats, Frame, InvocationStats, Output};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn a_summary() -> DispatcherStats {
         DispatcherStats {
@@ -230,6 +230,24 @@ mod tests {
             let read: Frame = serde_json::from_str(&line).expect("round-trips");
             assert_eq!(serde_json::to_string(&read).expect("serializes"), line);
         }
+    }
+
+    /// A float as one end writes it is the float the other reads, in
+    /// stats and in the inputs a dispatcher passes on to its workers.
+    #[test]
+    fn a_float_reads_back_as_the_float_written() {
+        let float = 4.4444444440444444e29;
+        let summary = DispatcherStats {
+            elapsed_ms: float,
+            ..a_summary()
+        };
+        let line = serde_json::to_string(&summary).expect("serializes");
+        let read: DispatcherStats = serde_json::from_str(&line).expect("round-trips");
+        assert_eq!(read.elapsed_ms.to_bits(), float.to_bits());
+
+        let input = json!([float]).to_string();
+        let read: Value = serde_json::from_str(&input).expect("round-trips");
+        assert_eq!(read[0].as_f64().map(f64::to_bits), Some(float.to_bits()));
     }
 
     #[test]

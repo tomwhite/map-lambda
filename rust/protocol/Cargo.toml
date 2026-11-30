@@ -9,4 +9,6 @@ path = "src/lib.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# `float_roundtrip`: without it, parsing can put a float one ULP off what
+# the other end wrote, in a worker's inputs and outputs as well as stats.
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
