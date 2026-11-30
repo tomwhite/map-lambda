@@ -33,7 +33,9 @@ impl Stream for CombineBatches {
 pub struct CombineBatch {
     /// As in [`Batch::succeeded`](crate::Batch::succeeded).
     pub succeeded: usize,
-    /// The dispatchers' states, one each, as they finish.
+    /// The dispatchers' states, at most one each, as they finish. A
+    /// dispatcher whose combiner gives no state, as when every worker in
+    /// its partition returned null, sends none.
     pub states: Vec<State>,
     /// As in [`Batch::invocation_stats`](crate::Batch::invocation_stats).
     pub invocation_stats: Vec<Record<InvocationStats>>,
@@ -54,8 +56,9 @@ impl CombineBatch {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct State {
-    /// Indexes into inputs. Each input that succeeded is in exactly one
-    /// state.
+    /// Indexes into inputs. Each input that succeeded and returned
+    /// something is in exactly one state; one that returned null, in at
+    /// most one.
     pub indexes: Vec<usize>,
     /// The state, as the combiner wrote it.
     pub state: Box<RawValue>,
