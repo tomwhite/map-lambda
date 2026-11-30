@@ -58,6 +58,12 @@ pub enum Error {
         expected: usize,
     },
 
+    #[error("a dispatcher sent index {index} for a partition of {inputs} input(s)")]
+    IndexOutOfRange { index: usize, inputs: usize },
+
+    #[error("input {index}'s output was sent twice")]
+    DeliveredTwice { index: usize },
+
     #[error("input {index} was combined into two states, so merging them would count it twice")]
     CoveredTwice { index: usize },
 

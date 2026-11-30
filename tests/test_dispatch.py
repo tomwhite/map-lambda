@@ -354,3 +354,36 @@ def test_a_partition_over_lambdas_request_limit_raises_before_dispatching():
         asyncio.run(session.for_each("worker", oversized, input_key="i"))
 
     assert invoker.payloads == [], "nothing should reach the wire"
+
+
+def test_an_output_sent_twice_is_yielded_once_then_raises():
+    """
+    A dispatcher repeating a frame would otherwise hand the caller the same
+    output twice. It is a failure of the run, not a refusal.
+    """
+    output = completed(succeeded=1, outputs=[{"index": 0, "value": "a"}])
+    invoker = RecordingInvoker([[output, output, {"Summary": dispatcher_summary(1)}]])
+    session = _session(invoker, dispatchers=1)
+    yielded = []
+
+    async def run() -> None:
+        async for pair in session.map_unordered("worker", ["x"], input_key="i"):
+            yielded.append(pair)
+
+    with pytest.raises(RuntimeError, match="sent twice"):
+        asyncio.run(run())
+    assert yielded == [(0, "a")]
+
+
+def test_an_output_for_an_input_the_partition_does_not_have_raises():
+    invoker = RecordingInvoker(
+        [
+            [
+                completed(succeeded=1, outputs=[{"index": 2, "value": "a"}]),
+                {"Summary": dispatcher_summary(2)},
+            ]
+        ]
+    )
+
+    with pytest.raises(RuntimeError, match="index 2 for a partition of 2"):
+        _map(invoker, ["x", "y"], dispatchers=1)
