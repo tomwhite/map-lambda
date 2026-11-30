@@ -99,7 +99,8 @@ pub struct Batch {
     pub outputs: Vec<(usize, Box<RawValue>)>,
     /// One per invocation, if [`Settings::return_stats`](crate::Settings::return_stats).
     pub invocation_stats: Vec<Record<InvocationStats>>,
-    /// One per dispatcher, all in the last batch: they arrive before any
+    /// One per dispatcher invoked, all in the last batch (a partition left
+    /// empty by more dispatchers than inputs invokes none): they arrive before any
     /// is checked, so a call that fails a check still says what each
     /// dispatcher did. A failed partition stops the call before they
     /// arrive, so it has none.
@@ -204,18 +205,24 @@ impl Started {
         summaries: Vec<Option<DispatcherStats>>,
         succeeded: &[usize],
     ) -> (Vec<Record<DispatcherStats>>, Result<(), Error>) {
-        let finished: Vec<DispatcherStats> = summaries
-            .into_iter()
-            .map(|summary| summary.expect("a partition's stream ends with its summary or an error"))
-            .collect();
-        let checked = finished
-            .iter()
-            .zip(succeeded.iter().zip(&self.expected))
-            .try_for_each(|(stats, (&succeeded, &expected))| check(stats, succeeded, expected));
-        let records = finished
-            .into_iter()
-            .map(|stats| self.record(stats))
-            .collect();
+        let mut records = Vec::new();
+        let mut checked = Ok(());
+        for ((summary, &succeeded), &expected) in
+            summaries.into_iter().zip(succeeded).zip(&self.expected)
+        {
+            // An empty partition was never invoked.
+            let Some(stats) = summary else {
+                assert_eq!(
+                    expected, 0,
+                    "a partition's stream ends with its summary or an error"
+                );
+                continue;
+            };
+            if checked.is_ok() {
+                checked = check(&stats, succeeded, expected);
+            }
+            records.push(self.record(stats));
+        }
         (records, checked)
     }
 }
@@ -389,12 +396,18 @@ fn launch(
             .expect("the clock is after 1970")
             .as_secs_f64(),
     };
-    let arriving = futures::stream::select_all(payloads.into_iter().enumerate().map(
-        |(partition, payload)| {
-            frames(invoker.clone(), call.dispatcher_function.clone(), payload)
-                .map(move |frame| (partition, frame))
-        },
-    ));
+    // An empty partition, from more dispatchers than inputs, would only
+    // pay for a dispatcher to say it did nothing.
+    let arriving = futures::stream::select_all(
+        payloads
+            .into_iter()
+            .enumerate()
+            .filter(|&(partition, _)| started.expected[partition] > 0)
+            .map(|(partition, payload)| {
+                frames(invoker.clone(), call.dispatcher_function.clone(), payload)
+                    .map(move |frame| (partition, frame))
+            }),
+    );
     Ok((started, Box::pin(arriving)))
 }
 

@@ -322,6 +322,35 @@ mod tests {
         })
     }
 
+    #[test]
+    fn an_empty_partition_invokes_no_dispatcher() {
+        let stub = responding(2);
+        let settings = Settings {
+            dispatchers: Some(3),
+            concurrency: 3,
+            ..Settings::default()
+        };
+        let session = Session::new(stub.clone(), None).with_settings(settings);
+        let batches = session
+            .for_each("worker", vec![json!(0), json!(1)], "i", Map::new())
+            .expect("starts");
+
+        block_on(batches.finish()).expect("clean");
+        assert_eq!(stub.requests().len(), 2);
+    }
+
+    #[test]
+    fn a_call_with_no_inputs_invokes_nothing() {
+        let stub = Arc::new(Stub::default());
+        let session = Session::new(stub.clone(), None).with_settings(one_dispatcher());
+        let batches = session
+            .map_unordered("worker", vec![], "i", Map::new())
+            .expect("starts");
+
+        block_on(batches.finish()).expect("clean");
+        assert!(stub.requests().is_empty());
+    }
+
     /// A stub with one dispatcher queued, sending `frames` as they are.
     fn sending(frames: &[Value]) -> Arc<Stub> {
         let stub = Arc::new(Stub::default());
