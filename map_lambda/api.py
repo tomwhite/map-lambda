@@ -157,7 +157,9 @@ class Session:
                 `None` for its default. On AWS this calls `<name>-<memory>`.
 
         Yields:
-            `(index, output)`, in the order the invocations finished.
+            `(index, output)`, in the order the invocations finished. A worker
+            that returned `null`, or a body that isn't JSON, succeeded but
+            yields nothing.
         """
         return self._stream(
             self._require_native_session(),
@@ -290,7 +292,9 @@ async def map_unordered(
     client down.
 
     Yields:
-        `(index, output)`, in the order the invocations finished.
+        `(index, output)`, in the order the invocations finished. A worker
+        that returned `null`, or a body that isn't JSON, succeeded but yields
+        nothing.
     """
     async with Session(
         endpoint_url=endpoint_url,
