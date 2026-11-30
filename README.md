@@ -11,6 +11,10 @@ While also being ideal for data-intensive applications:
 
 > **a four stage rechunk of the original ERA5 dataset (1 variable) 1.4TB takes ~140s and costs ~$2.45; 3.7x faster than Cubed** (from [rechunk-lambda-benchmarks](https://github.com/tomwhite/rechunk-lambda-benchmarks))
 
+and
+
+> **the hourly climatology of every grid cell over the whole hourly ERA5 record, 1940 to 2025 (3.1 TB uncompressed), written to Zarr on S3, takes ~136s and costs ~$3.07** (from [zarr-datafusion-lambda](https://github.com/tomwhite/zarr-datafusion-lambda))
+
 Note: This library is alpha-quality. The API and its behaviour may change in the future.
 
 ## How it works
