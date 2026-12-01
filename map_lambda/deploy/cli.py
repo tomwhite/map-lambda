@@ -169,11 +169,12 @@ def _deploy(
         }
         clients = _Clients(project, region)
         bucket = aws.code_bucket(clients.account, clients.region)
-        new_bucket = not aws.bucket_exists(clients.s3, bucket)
+        new_bucket = not aws.bucket_exists(clients.s3, bucket, clients.account)
         uploads = [
             (keys[binary], path)
             for binary, path in zips.items()
-            if new_bucket or not aws.object_exists(clients.s3, bucket, keys[binary])
+            if new_bucket
+            or not aws.object_exists(clients.s3, bucket, keys[binary], clients.account)
         ]
 
         def prepare() -> None:
@@ -182,7 +183,7 @@ def _deploy(
                     aws.create_bucket(clients.s3, bucket, clients.region)
             for key, path in uploads:
                 with aws.step(f"Uploading {key} ({path.stat().st_size / 1e6:.1f} MB)"):
-                    aws.upload(clients.s3, bucket, key, path)
+                    aws.upload(clients.s3, bucket, key, path, clients.account)
 
         current = aws.describe(clients.cfn, project.project)
         allowed = [] if current is None else current.buckets
@@ -213,10 +214,14 @@ def _delete(project: Spec, region: str | None, *, yes: bool = False) -> None:
     clients = _Clients(project, region)
     stack = aws.describe(clients.cfn, project.project)
     bucket = aws.code_bucket(clients.account, clients.region)
-    has_bucket = aws.bucket_exists(clients.s3, bucket)
+    has_bucket = aws.bucket_exists(clients.s3, bucket, clients.account)
     # Zips are useless once their stack is gone: they're only fetched again to roll
     # back an update.
-    zips = aws.keys_under(clients.s3, bucket, f"{project.project}/") if has_bucket else []
+    zips = (
+        aws.keys_under(clients.s3, bucket, f"{project.project}/", clients.account)
+        if has_bucket
+        else []
+    )
     if stack is None and not has_bucket:
         say(f"There is nothing of {project.project} in {clients.region}")
         return
@@ -237,8 +242,8 @@ def _delete(project: Spec, region: str | None, *, yes: bool = False) -> None:
     if stack is not None:
         aws.delete(clients.cfn, project.project)
     if has_bucket:
-        aws.delete_keys(clients.s3, bucket, zips)
-        left = aws.delete_bucket_if_empty(clients.s3, bucket)
+        aws.delete_keys(clients.s3, bucket, zips, clients.account)
+        left = aws.delete_bucket_if_empty(clients.s3, bucket, clients.account)
         if left:
             say(f"Kept {bucket}, which still holds {', '.join(left)}")
     say(click.style("Removed", fg="green"))
@@ -249,8 +254,8 @@ def _list(project: Spec, region: str | None) -> None:
     stack = aws.describe(clients.cfn, project.project)
     bucket = aws.code_bucket(clients.account, clients.region)
     zips = (
-        aws.keys_under(clients.s3, bucket, f"{project.project}/")
-        if aws.bucket_exists(clients.s3, bucket)
+        aws.keys_under(clients.s3, bucket, f"{project.project}/", clients.account)
+        if aws.bucket_exists(clients.s3, bucket, clients.account)
         else []
     )
     where = f"account {clients.account}, {clients.region}"
