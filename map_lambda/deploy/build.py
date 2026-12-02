@@ -28,6 +28,7 @@ def build(spec: Spec, lambda_dir: Path) -> dict[str, Path]:
             "lambda",
             "build",
             "--release",
+            "--locked",
             "--arm64",
             "--output-format",
             "zip",
