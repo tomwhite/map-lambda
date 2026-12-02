@@ -51,6 +51,7 @@ pub use call::{Batch, Batches, DispatcherStats, InvocationStats, Record};
 pub use combine::{CombineBatch, CombineBatches, State};
 pub use error::Error;
 pub use invoker::{connect, Chunks, Invoker, LOCAL_ENDPOINT_URL};
+pub use plan::Partitioning;
 pub use session::{function_name, Session, Settings, Worker, DEFAULT_CONCURRENCY, DISPATCHER};
 
 pub use map_lambda_protocol::Combine;

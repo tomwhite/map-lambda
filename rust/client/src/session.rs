@@ -3,6 +3,7 @@
 use crate::call::{start, Batches, Call};
 use crate::combine::{start_combining, CombineBatches};
 use crate::invoker::{connect, Invoker};
+use crate::plan::Partitioning;
 use crate::Error;
 use map_lambda_protocol::Combine;
 use serde_json::{Map, Value};
@@ -147,6 +148,7 @@ impl Session {
             input_key: input_key.to_string(),
             constant_args,
             dispatchers: settings.dispatchers,
+            partitioning: settings.partitioning,
             concurrency: settings.concurrency,
             retries: settings.retries,
             endpoint_url: self.endpoint_url.clone(),
@@ -240,6 +242,8 @@ pub struct Settings {
     /// How many dispatchers a call's inputs are partitioned across, or
     /// `None` for the fewest that respect Lambda's limits.
     pub dispatchers: Option<usize>,
+    /// How a call's inputs are divided among its dispatchers.
+    pub partitioning: Partitioning,
     /// Worker invocations in flight across a whole call.
     pub concurrency: usize,
     /// Extra attempts after a failed invoke, per invocation.
@@ -253,6 +257,7 @@ impl Default for Settings {
         Self {
             project: None,
             dispatchers: None,
+            partitioning: Partitioning::default(),
             concurrency: DEFAULT_CONCURRENCY,
             retries: 2,
             return_stats: false,
