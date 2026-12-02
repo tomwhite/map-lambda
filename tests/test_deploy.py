@@ -367,6 +367,10 @@ class Stubbed:
         self.s3_stub = Stubber(self.s3)
         self.bucket = aws.code_bucket(self.account, self.region)
         self.template = Captured()
+        self.put: list[dict[str, Any]] = []
+        self.s3.meta.events.register(
+            "provide-client-params.s3.PutObject", lambda params, **_: self.put.append(params)
+        )
 
     def no_stack(self) -> None:
         self.cfn_stub.add_client_error(
@@ -508,14 +512,18 @@ class Stubbed:
 
     def code_bucket(self, exists: bool) -> None:
         if exists:
-            self.s3_stub.add_response("head_bucket", {}, {"Bucket": self.bucket})
+            self.s3_stub.add_response("head_bucket", {}, self.owned())
         else:
             self.s3_stub.add_client_error(
-                "head_bucket", "404", "Not Found", 404, expected_params={"Bucket": self.bucket}
+                "head_bucket", "404", "Not Found", 404, expected_params=self.owned()
             )
 
+    def owned(self, **params: Any) -> dict[str, Any]:
+        """S3 parameters for the code bucket, which every request must say is this account's."""
+        return {"Bucket": self.bucket, **params, "ExpectedBucketOwner": self.account}
+
     def zip_exists(self, key: str) -> None:
-        self.s3_stub.add_response("head_object", {}, {"Bucket": self.bucket, "Key": key})
+        self.s3_stub.add_response("head_object", {}, self.owned(Key=key))
 
     def create_bucket(self) -> None:
         self.s3_stub.add_response(
@@ -528,41 +536,39 @@ class Stubbed:
         )
 
     def upload(self) -> None:
-        # The transfer manager adds checksum parameters of its own choosing.
+        # The transfer manager adds checksum parameters of its own choosing, so `put`
+        # keeps what was sent instead.
         self.s3_stub.add_response("put_object", {}, None)
 
     def zips(self, keys: list[str]) -> None:
         self.s3_stub.add_response(
             "list_objects_v2",
             {"Contents": [{"Key": key} for key in keys]},
-            {"Bucket": self.bucket, "Prefix": "proj/"},
+            self.owned(Prefix="proj/"),
         )
 
     def delete_zips(self, keys: list[str]) -> None:
         self.s3_stub.add_response(
             "delete_objects",
             {},
-            {
-                "Bucket": self.bucket,
-                "Delete": {"Objects": [{"Key": key} for key in keys], "Quiet": True},
-            },
+            self.owned(Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True}),
         )
 
     def delete_bucket(self, left: list[str] = []) -> None:  # noqa: B006
         if not left:
-            self.s3_stub.add_response("delete_bucket", {}, {"Bucket": self.bucket})
+            self.s3_stub.add_response("delete_bucket", {}, self.owned())
             return
         self.s3_stub.add_client_error(
             "delete_bucket",
             "BucketNotEmpty",
             "The bucket you tried to delete is not empty",
             409,
-            expected_params={"Bucket": self.bucket},
+            expected_params=self.owned(),
         )
         self.s3_stub.add_response(
             "list_objects_v2",
             {"CommonPrefixes": [{"Prefix": prefix} for prefix in left]},
-            {"Bucket": self.bucket, "Delimiter": "/"},
+            self.owned(Delimiter="/"),
         )
 
 
@@ -824,6 +830,7 @@ def test_a_first_deploy_makes_the_bucket_uploads_and_allows_buckets(
     assert f"Creating bucket {stubbed.bucket} ... done in 0s" in said
     uploaded = [line for line in said if line.startswith("Uploading proj/")]
     assert len(uploaded) == 2
+    assert [put["ExpectedBucketOwner"] for put in stubbed.put] == [stubbed.account] * 2
     assert all(line.endswith(" MB) ... done in 0s") for line in uploaded)
     assert said[-1] == "Ready"
 
@@ -848,6 +855,17 @@ def test_a_deploy_keeps_the_buckets_already_allowed_and_the_zips_already_uploade
     assert "  Allow the workers to use b" in said
     assert "  Allow the workers to use a" not in said
     assert not any(line.startswith("  Upload") for line in said)
+
+
+def test_a_deploy_refuses_a_code_bucket_another_account_owns(stubbed, term, monkeypatch, tmp_path):
+    """Its name is guessable, so another account could make it first and hold a zip."""
+    stubbed.s3_stub.add_client_error(
+        "head_bucket", "403", "Forbidden", 403, expected_params=stubbed.owned()
+    )
+
+    with pytest.raises(aws.DeployError, match="belongs to another account"):
+        _deploy(monkeypatch, term, _zips(tmp_path), [])
+    assert stubbed.put == []
 
 
 def test_a_dry_run_deploy_makes_no_bucket_and_uploads_nothing(stubbed, term, monkeypatch, tmp_path):

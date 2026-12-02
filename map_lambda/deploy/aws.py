@@ -68,23 +68,32 @@ class Stack:
 
 
 def code_bucket(account: str, region: str) -> str:
-    """Per account and region, as Lambda only takes code from a bucket in its own region."""
+    """
+    Per account and region, as Lambda only takes code from a bucket in its own region.
+    Anyone can create a bucket by this name first, so every request to it passes the
+    account as `ExpectedBucketOwner`.
+    """
     return f"map-lambda-deploy-{account}-{region}"
 
 
-def bucket_exists(s3: Any, bucket: str) -> bool:
+def bucket_exists(s3: Any, bucket: str, owner: str) -> bool:
     try:
-        s3.head_bucket(Bucket=bucket)
+        s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=owner)
         return True
     except s3.exceptions.ClientError as e:
-        if e.response["Error"]["Code"] not in ("404", "NoSuchBucket"):
+        code = e.response["Error"]["Code"]
+        if code in ("403", "AccessDenied"):
+            raise DeployError(
+                f"{bucket} belongs to another account, or this one may not read it"
+            ) from None
+        if code not in ("404", "NoSuchBucket"):
             raise
         return False
 
 
-def object_exists(s3: Any, bucket: str, key: str) -> bool:
+def object_exists(s3: Any, bucket: str, key: str, owner: str) -> bool:
     try:
-        s3.head_object(Bucket=bucket, Key=key)
+        s3.head_object(Bucket=bucket, Key=key, ExpectedBucketOwner=owner)
         return True
     except s3.exceptions.ClientError as e:
         if e.response["Error"]["Code"] not in ("404", "NoSuchKey"):
@@ -102,39 +111,46 @@ def create_bucket(s3: Any, bucket: str, region: str) -> None:
     s3.create_bucket(Bucket=bucket, **config)
 
 
-def keys_under(s3: Any, bucket: str, prefix: str) -> list[str]:
+def keys_under(s3: Any, bucket: str, prefix: str, owner: str) -> list[str]:
     keys: list[str] = []
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+    pages = s3.get_paginator("list_objects_v2").paginate(
+        Bucket=bucket, Prefix=prefix, ExpectedBucketOwner=owner
+    )
+    for page in pages:
         keys.extend(o["Key"] for o in page.get("Contents", []))
     return keys
 
 
-def delete_keys(s3: Any, bucket: str, keys: list[str]) -> None:
+def delete_keys(s3: Any, bucket: str, keys: list[str], owner: str) -> None:
     for start in range(0, len(keys), 1000):
         batch = [{"Key": key} for key in keys[start : start + 1000]]
-        s3.delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+        s3.delete_objects(
+            Bucket=bucket,
+            Delete={"Objects": batch, "Quiet": True},
+            ExpectedBucketOwner=owner,
+        )
 
 
-def delete_bucket_if_empty(s3: Any, bucket: str) -> list[str]:
+def delete_bucket_if_empty(s3: Any, bucket: str, owner: str) -> list[str]:
     """
     Delete the bucket unless something else is in it, such as another project's zips,
     returning what's left at its top level. S3 refuses to delete a bucket with anything
     in it, so a deploy running at the same time can't lose its zips.
     """
     try:
-        s3.delete_bucket(Bucket=bucket)
+        s3.delete_bucket(Bucket=bucket, ExpectedBucketOwner=owner)
         return []
     except s3.exceptions.ClientError as e:
         if e.response["Error"]["Code"] != "BucketNotEmpty":
             raise
-    listed = s3.list_objects_v2(Bucket=bucket, Delimiter="/")
+    listed = s3.list_objects_v2(Bucket=bucket, Delimiter="/", ExpectedBucketOwner=owner)
     left = [p["Prefix"] for p in listed.get("CommonPrefixes", [])]
     return sorted(left + [o["Key"] for o in listed.get("Contents", [])])
 
 
-def upload(s3: Any, bucket: str, key: str, path: Path) -> None:
+def upload(s3: Any, bucket: str, key: str, path: Path, owner: str) -> None:
     # In parts above 8 MB, so no one request has to finish before its signature expires.
-    s3.upload_file(str(path), bucket, key)
+    s3.upload_file(str(path), bucket, key, ExtraArgs={"ExpectedBucketOwner": owner})
 
 
 def describe(cfn: Any, stack_name: str) -> Stack | None:
