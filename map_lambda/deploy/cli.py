@@ -4,6 +4,7 @@ The `deploy`, `delete`, `list`, `allow-bucket` and `build` commands for a projec
 """
 
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Iterator, Sequence
@@ -79,6 +80,7 @@ def commands(spec_path: Path | None = None) -> list[click.Command]:
         "allow",
         multiple=True,
         metavar="BUCKET",
+        callback=lambda _ctx, _param, buckets: tuple(_bucket_name(b) for b in buckets),
         help="Let the workers use a bucket too, as allow-bucket does. May be repeated.",
     )
     @click.option("--dry-run", is_flag=True, help="Show what would change, then stop.")
@@ -123,6 +125,8 @@ def commands(spec_path: Path | None = None) -> list[click.Command]:
     @region_option
     def allow_bucket(bucket: str, remove: bool, yes: bool, region: str | None) -> None:
         """Let the workers use a bucket."""
+        if not remove:
+            _bucket_name(bucket)
         with _errors():
             _allow_bucket(project(), resolved(region), bucket, remove=remove, yes=yes)
 
@@ -140,6 +144,20 @@ def commands(spec_path: Path | None = None) -> list[click.Command]:
                 click.echo(path)
 
     return [deploy, delete, list_, allow_bucket, build_]
+
+
+_BUCKET_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+
+
+def _bucket_name(bucket: str) -> str:
+    """`bucket`, if it could name an S3 bucket: a name goes into the workers' policy's ARNs as it
+    is, so a URL there allows nothing."""
+    if _BUCKET_NAME.fullmatch(bucket) is None:
+        hint = (
+            f": use {bucket.removeprefix('s3://').strip('/')}" if bucket.startswith("s3://") else ""
+        )
+        raise click.BadParameter(f"{bucket!r} isn't a bucket's name{hint}")
+    return bucket
 
 
 @contextmanager
