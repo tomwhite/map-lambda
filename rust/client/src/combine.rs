@@ -56,6 +56,9 @@ impl CombineBatch {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct State {
+    /// The dispatcher's partition, counting from 0, as
+    /// [`Settings::partitioning`](crate::Settings::partitioning) dealt it.
+    pub partition: usize,
     /// Indexes into inputs. Each input that succeeded and returned
     /// something is in exactly one state; one that returned null, in at
     /// most one.
@@ -98,7 +101,7 @@ pub(crate) fn start_combining(
     Ok(CombineBatches(Box::pin(try_stream! {
         while let Some(event) = events.next().await {
             match event? {
-                Event::Completed { succeeded, states, invocation_stats, .. } => {
+                Event::Completed { partition, succeeded, states, invocation_stats, .. } => {
                     let mut batch = CombineBatch {
                         succeeded,
                         invocation_stats,
@@ -110,7 +113,7 @@ pub(crate) fn start_combining(
                         }
                         // Covering only workers that returned nothing.
                         if let Some(state) = state {
-                            batch.states.push(State { indexes, state });
+                            batch.states.push(State { partition, indexes, state });
                         }
                     }
                     if !batch.is_empty() {
@@ -130,6 +133,7 @@ pub(crate) fn start_combining(
 mod tests {
     use super::start_combining;
     use crate::call::Call;
+    use crate::plan::Partitioning;
     use crate::testing::Stub;
     use crate::Error;
     use futures::executor::block_on;
@@ -138,7 +142,8 @@ mod tests {
     use serde_json::{json, Value};
     use std::sync::Arc;
 
-    type States = Vec<(Vec<usize>, Value)>;
+    /// Each state's partition, indexes and value.
+    type States = Vec<(usize, Vec<usize>, Value)>;
 
     /// A frame carrying one combined state and nothing else.
     fn combined(indexes: &[usize], state: Value) -> Value {
@@ -162,13 +167,14 @@ mod tests {
         frames
     }
 
-    fn call() -> Call {
+    fn call(partitioning: Partitioning) -> Call {
         Call {
             dispatcher_function: "dispatcher-sum".into(),
             worker_function: "worker".into(),
             input_key: "i".into(),
             constant_args: Default::default(),
             dispatchers: Some(2),
+            partitioning,
             concurrency: 8,
             retries: 0,
             endpoint_url: None,
@@ -202,15 +208,22 @@ mod tests {
     }
 
     fn run(partitions: [Vec<Value>; 2]) -> (States, Result<(), Error>, Arc<Stub>) {
+        run_partitioned(Partitioning::Strided, partitions)
+    }
+
+    fn run_partitioned(
+        partitioning: Partitioning,
+        partitions: [Vec<Value>; 2],
+    ) -> (States, Result<(), Error>, Arc<Stub>) {
         let stub = stubbed(partitions);
         let mut batches =
-            start_combining(stub.clone(), call(), summing(), inputs()).expect("starts");
+            start_combining(stub.clone(), call(partitioning), summing(), inputs()).expect("starts");
         let mut states = Vec::new();
         let ended = block_on(async {
             while let Some(batch) = batches.next().await {
                 for state in batch?.states {
                     let parsed = serde_json::from_str(state.state.get()).expect("json");
-                    states.push((state.indexes, parsed));
+                    states.push((state.partition, state.indexes, parsed));
                 }
             }
             Ok(())
@@ -227,15 +240,47 @@ mod tests {
         ]);
 
         ended.expect("clean");
-        states.sort_by_key(|(_, state)| state.as_i64());
+        states.sort_by_key(|(_, _, state)| state.as_i64());
         assert_eq!(
             states,
             [
-                (vec![0, 2], json!(1)),
-                (vec![3], json!(2)),
-                (vec![1], json!(3))
+                (0, vec![0, 2], json!(1)),
+                (1, vec![3], json!(2)),
+                (1, vec![1], json!(3))
             ]
         );
+    }
+
+    /// Partition 1 holds inputs 2 and 3.
+    #[test]
+    fn contiguous_states_are_yielded_against_the_callers_inputs() {
+        let (mut states, ended, stub) = run_partitioned(
+            Partitioning::Contiguous,
+            [
+                partition(&[combined(&[0, 1], json!(1))]),
+                partition(&[combined(&[1], json!(2)), combined(&[0], json!(3))]),
+            ],
+        );
+
+        ended.expect("clean");
+        states.sort_by_key(|(_, _, state)| state.as_i64());
+        assert_eq!(
+            states,
+            [
+                (0, vec![0, 1], json!(1)),
+                (1, vec![3], json!(2)),
+                (1, vec![2], json!(3))
+            ]
+        );
+        let mut dealt: Vec<Value> = stub
+            .requests()
+            .iter()
+            .map(|request| {
+                serde_json::from_slice::<Value>(request).expect("json")["inputs"].clone()
+            })
+            .collect();
+        dealt.sort_by_key(|inputs| inputs[0].as_i64());
+        assert_eq!(dealt, [json!([0, 1]), json!([2, 3])]);
     }
 
     #[test]
@@ -260,7 +305,7 @@ mod tests {
         ]);
 
         ended.expect("clean");
-        assert_eq!(states, [(vec![1, 3], json!(5))]);
+        assert_eq!(states, [(1, vec![1, 3], json!(5))]);
     }
 
     /// Partition 0's index 1 is input 2, in both of its states.

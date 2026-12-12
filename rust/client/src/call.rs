@@ -3,7 +3,7 @@
 
 use crate::frames::Framer;
 use crate::invoker::Invoker;
-use crate::plan::{dispatchers_for, partitions, shares};
+use crate::plan::{dispatchers_for, partitions, shares, Partitioning};
 use crate::Error;
 use async_stream::try_stream;
 use futures::stream::{BoxStream, Stream, StreamExt};
@@ -33,6 +33,7 @@ pub(crate) struct Call {
     /// `None` for the fewest that can hold `concurrency` and whose requests
     /// fit Lambda's limit.
     pub(crate) dispatchers: Option<usize>,
+    pub(crate) partitioning: Partitioning,
     /// Worker invocations in flight across the whole call.
     pub(crate) concurrency: usize,
     pub(crate) retries: usize,
@@ -134,6 +135,7 @@ pub struct Record<T> {
 pub(crate) enum Event {
     /// A `Completed` frame. One carrying a failure ends the stream instead.
     Completed {
+        partition: usize,
         succeeded: usize,
         outputs: Vec<(usize, Box<RawValue>)>,
         /// A combiner's state, and the indexes it covers.
@@ -149,6 +151,7 @@ pub(crate) enum Event {
 struct Started {
     /// How many dispatchers.
     count: usize,
+    partitioning: Partitioning,
     /// Inputs per partition.
     expected: Vec<usize>,
     number: usize,
@@ -156,14 +159,17 @@ struct Started {
 }
 
 impl Started {
-    /// Partition `k` holds `inputs[k::count]`. Refuses an index the
-    /// partition doesn't have.
+    /// Where a partition's `index` is in the caller's inputs. Refuses an
+    /// index the partition doesn't have.
     fn place(&self, partition: usize, index: usize) -> Result<usize, Error> {
         let inputs = self.expected[partition];
         if index >= inputs {
             return Err(Error::IndexOutOfRange { index, inputs });
         }
-        Ok(partition + index * self.count)
+        Ok(match self.partitioning {
+            Partitioning::Strided => partition + index * self.count,
+            Partitioning::Contiguous => self.expected[..partition].iter().sum::<usize>() + index,
+        })
     }
 
     fn record<T>(&self, record: T) -> Record<T> {
@@ -314,6 +320,7 @@ pub(crate) fn events(
                         })
                         .collect::<Result<Vec<_>, Error>>()?;
                     yield Event::Completed {
+                        partition,
                         succeeded: n,
                         outputs,
                         states,
@@ -345,7 +352,7 @@ fn launch(
         .unwrap_or_else(|| dispatchers_for(call.concurrency, local));
     let (expected, payloads) = loop {
         let shares = shares(call.concurrency, count, local)?;
-        let partitions = partitions(inputs.iter().collect(), count);
+        let partitions = partitions(inputs.iter().collect(), count, call.partitioning);
         let expected: Vec<usize> = partitions.iter().map(Vec::len).collect();
         let payloads = partitions
             .into_iter()
@@ -389,6 +396,7 @@ fn launch(
 
     let started = Started {
         count,
+        partitioning: call.partitioning,
         expected,
         number: call.number,
         call_start: SystemTime::now()
@@ -454,7 +462,7 @@ fn check(stats: &DispatcherStats, succeeded: usize, expected: usize) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::{check, launch, start, Call, MAX_REQUEST_BYTES};
+    use super::{check, launch, start, Call, Partitioning, MAX_REQUEST_BYTES};
     use crate::invoker::{Chunks, Invoker};
     use crate::Error;
     use futures::executor::block_on;
@@ -516,6 +524,7 @@ mod tests {
             input_key: "i".to_string(),
             constant_args: Map::new(),
             dispatchers: Some(1),
+            partitioning: Partitioning::Strided,
             concurrency: 1,
             retries: 0,
             endpoint_url: None,
@@ -541,6 +550,7 @@ mod tests {
             input_key: "i".to_string(),
             constant_args: Map::new(),
             dispatchers,
+            partitioning: Partitioning::Strided,
             concurrency: 10,
             retries: 0,
             endpoint_url: None,
