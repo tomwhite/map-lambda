@@ -1134,3 +1134,38 @@ def test_a_deploy_goes_to_the_region_the_client_invokes_in(monkeypatch):
 
     monkeypatch.delenv("AWS_REGION")
     assert cli._session(_spec(), None).region_name == "eu-west-1"
+
+
+@pytest.mark.parametrize(
+    ("argv", "error"),
+    [
+        (
+            ["deploy", "--from-source", "--allow-bucket", "s3://my-bucket/"],
+            "'s3://my-bucket/' isn't a bucket's name: use my-bucket",
+        ),
+        (
+            ["allow-bucket", "s3://my-bucket"],
+            "'s3://my-bucket' isn't a bucket's name: use my-bucket",
+        ),
+        (["allow-bucket", "My_Bucket"], "'My_Bucket' isn't a bucket's name"),
+    ],
+)
+def test_a_bucket_is_allowed_by_name_not_url(monkeypatch, argv, error):
+    monkeypatch.setattr(cli, "_deploy", lambda *_, **__: pytest.fail("deployed"))
+    monkeypatch.setattr(cli, "_allow_bucket", lambda *_, **__: pytest.fail("allowed"))
+
+    result = CliRunner().invoke(cli.group(), argv)
+
+    assert result.exit_code == 2
+    assert error in result.output
+
+
+def test_a_bucket_allowed_by_url_can_still_be_removed(monkeypatch):
+    removed = []
+    monkeypatch.setattr(
+        cli, "_allow_bucket", lambda _project, _region, bucket, **kw: removed.append((bucket, kw))
+    )
+
+    _invoke(cli.group(), ["allow-bucket", "s3://my-bucket", "--remove", "--yes"])
+
+    assert removed == [("s3://my-bucket", {"remove": True, "yes": True})]
