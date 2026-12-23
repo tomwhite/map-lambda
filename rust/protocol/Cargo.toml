@@ -2,6 +2,9 @@
 name = "map-lambda-protocol"
 version.workspace = true
 edition = "2021"
+description = "The requests and response frames map-lambda's client and dispatcher exchange"
+license.workspace = true
+repository.workspace = true
 
 [lib]
 name = "map_lambda_protocol"

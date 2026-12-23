@@ -12,3 +12,15 @@ members = [
 
 [workspace.package]
 version = "0.4.0"
+license = "Apache-2.0"
+repository = "https://github.com/tomwhite/map-lambda"
+
+# The crates map-lambda's own crates depend on each other through. The
+# version is needed to publish, and must move with `workspace.package`.
+# TODO(Q3): exact (`=0.4.0`, as the client and dispatcher must speak the
+# same protocol) or caret (`0.4`)?
+[workspace.dependencies]
+map-lambda-client = { path = "client", version = "=0.4.0" }
+map-lambda-combiner = { path = "combiner", version = "=0.4.0" }
+map-lambda-dispatcher = { path = "dispatcher", version = "=0.4.0" }
+map-lambda-protocol = { path = "protocol", version = "=0.4.0" }

@@ -3,6 +3,10 @@
 name = "map-lambda-dispatcher"
 version.workspace = true
 edition = "2021"
+# TODO(Q2): published, for writing combiners, or `publish = false`?
+description = "The map-lambda dispatcher lambda, which invokes workers and streams back what they return"
+license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "dispatcher"
@@ -22,8 +26,8 @@ aws-smithy-types = "1"
 fastrand = "2"
 futures = "0.3"
 lambda_runtime = "1.0.1"
-map-lambda-combiner = { path = "../combiner" }
-map-lambda-protocol = { path = "../protocol" }
+map-lambda-combiner.workspace = true
+map-lambda-protocol.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

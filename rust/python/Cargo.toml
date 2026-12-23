@@ -13,8 +13,8 @@ doctest = false
 
 [dependencies]
 futures = "0.3"
-map-lambda-client = { path = "../client" }
-map-lambda-protocol = { path = "../protocol" }
+map-lambda-client.workspace = true
+map-lambda-protocol.workspace = true
 pyo3 = { version = "0.29", features = ["abi3-py312"] }
 pyo3-async-runtimes = { version = "0.29", features = ["tokio-runtime"] }
 pythonize = "0.29"

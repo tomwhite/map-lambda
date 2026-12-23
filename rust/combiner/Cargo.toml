@@ -2,6 +2,10 @@
 name = "map-lambda-combiner"
 version.workspace = true
 edition = "2021"
+# TODO(Q2): published, for writing combiners, or `publish = false`?
+description = "The trait a map-lambda dispatcher combines worker outputs through"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 serde = "1"

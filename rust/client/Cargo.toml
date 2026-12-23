@@ -2,6 +2,9 @@
 name = "map-lambda-client"
 version.workspace = true
 edition = "2021"
+description = "Fan work out to AWS Lambda through map-lambda dispatcher lambdas: the client"
+license.workspace = true
+repository.workspace = true
 
 [lib]
 name = "map_lambda_client"
@@ -14,7 +17,7 @@ aws-credential-types = "1"
 aws-sdk-lambda = "1"
 aws-smithy-types = "1"
 futures = "0.3"
-map-lambda-protocol = { path = "../protocol" }
+map-lambda-protocol.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
