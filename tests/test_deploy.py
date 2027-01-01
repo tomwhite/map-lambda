@@ -3,6 +3,7 @@ Deploying: reading a spec, the template it makes, naming zips by their contents,
 change-set flow, deleting and listing, against stubbed AWS clients.
 """
 
+import base64
 import dataclasses
 import importlib.metadata
 import json
@@ -30,6 +31,12 @@ from map_lambda.deploy.spec import SpecError
 NOW = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
 
 TOKEN = "token"
+
+REGISTRY = "123456789012.dkr.ecr.eu-west-1.amazonaws.com"
+
+REPOSITORY = "map-lambda-deploy/proj"
+
+IMAGE_TAG = "work-0123456789abcdef"
 
 
 def _spec(**functions: Any) -> spec.Spec:
@@ -223,6 +230,18 @@ W = {"w": {"memory": 512}}
         ({"project": "p", "functions": W, "combiners": {"S": {}}}, "combiners.S: names"),
         ({"project": "p", "functions": W, "combiners": {"s": {"memroy": 1}}}, "unknown memroy"),
         ({"project": "p" * 50, "functions": W, "combiners": {"s" * 4: {}}}, "64 characters"),
+        (
+            {"project": "p", "functions": {"w": {"memory": 512, "architecture": "x86_64"}}},
+            "only a function with a dockerfile can be x86_64",
+        ),
+        (
+            {"project": "p", "functions": {"w": {"memory": 512, "dockerfile": "D", "binary": "b"}}},
+            "binary isn't used with a dockerfile",
+        ),
+        (
+            {"project": "p", "functions": W, "dispatcher": {"dockerfile": "D"}},
+            "can't be a container image",
+        ),
     ],
 )
 def test_a_spec_that_cant_be_deployed_says_what_to_change(raw, message):
@@ -251,6 +270,19 @@ def test_the_template_has_a_function_and_log_group_per_deployed_name():
     assert resources["Work2048Function"]["DependsOn"] == "Work2048LogGroup"
     assert resources["WorkFunction"]["Properties"]["Code"]["S3Key"] == {"Ref": "WorkCodeKey"}
     assert set(stack["Parameters"]) == {"CodeBucket", "DispatcherCodeKey", "WorkCodeKey"}
+
+
+def test_a_function_with_a_dockerfile_is_deployed_from_its_image_alone():
+    work = {"memory": 1024, "dockerfile": "Dockerfile", "architecture": "x86_64"}
+    stack = template.template(_spec(work=work), [])
+    function = stack["Resources"]["WorkFunction"]["Properties"]
+
+    assert function["PackageType"] == "Image"
+    assert function["Code"] == {"ImageUri": {"Ref": "WorkImageUri"}}
+    assert function["Architectures"] == ["x86_64"]
+    # Lambda refuses these for an image.
+    assert not {"Runtime", "Handler"} & function.keys()
+    assert set(stack["Parameters"]) == {"CodeBucket", "DispatcherCodeKey", "WorkImageUri"}
 
 
 def test_the_dispatcher_may_invoke_every_worker_and_nothing_else():
@@ -350,7 +382,7 @@ class Captured:
 
 class Stubbed:
     """
-    CloudFormation and S3 clients answering from a queue of expected calls. Stubber checks
+    CloudFormation, S3 and ECR clients answering from a queue of expected calls. Stubber checks
     each call's parameters, and each queued response, against the services' API models.
     """
 
@@ -363,7 +395,9 @@ class Stubbed:
         )
         self.cfn = session.client("cloudformation")
         self.s3 = session.client("s3")
+        self.ecr = session.client("ecr")
         self.cfn_stub = Stubber(self.cfn)
+        self.ecr_stub = Stubber(self.ecr)
         self.s3_stub = Stubber(self.s3)
         self.bucket = aws.code_bucket(self.account, self.region)
         self.template = Captured()
@@ -554,6 +588,34 @@ class Stubbed:
             self.owned(Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True}),
         )
 
+    def login(self) -> None:
+        login = {
+            "authorizationToken": base64.b64encode(b"AWS:password").decode(),
+            "proxyEndpoint": f"https://{REGISTRY}",
+        }
+        self.ecr_stub.add_response("get_authorization_token", {"authorizationData": [login]}, {})
+
+    def images(self, tags: list[str] | None) -> None:
+        params = {"repositoryName": REPOSITORY, "filter": {"tagStatus": "TAGGED"}}
+        if tags is None:
+            self.ecr_stub.add_client_error(
+                "list_images", "RepositoryNotFoundException", expected_params=params
+            )
+        else:
+            found = {"imageIds": [{"imageTag": tag} for tag in tags]}
+            self.ecr_stub.add_response("list_images", found, params)
+
+    def create_repository(self) -> None:
+        params = {
+            "repositoryName": REPOSITORY,
+            "tags": [{"Key": "map-lambda:project", "Value": "proj"}],
+        }
+        self.ecr_stub.add_response("create_repository", {}, params)
+
+    def delete_repository(self) -> None:
+        params = {"repositoryName": REPOSITORY, "force": True}
+        self.ecr_stub.add_response("delete_repository", {}, params)
+
     def delete_bucket(self, left: list[str] = []) -> None:  # noqa: B006
         if not left:
             self.s3_stub.add_response("delete_bucket", {}, self.owned())
@@ -582,10 +644,11 @@ def stubbed(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stubbed]:
     monkeypatch.setattr(aws, "uuid", SimpleNamespace(uuid4=lambda: TOKEN))
     monkeypatch.setattr(aws, "POLL_SECONDS", 0)
     monkeypatch.setattr(cli, "_Clients", lambda *_: clients)
-    with clients.cfn_stub, clients.s3_stub:
+    with clients.cfn_stub, clients.s3_stub, clients.ecr_stub:
         yield clients
         clients.cfn_stub.assert_no_pending_responses()
         clients.s3_stub.assert_no_pending_responses()
+        clients.ecr_stub.assert_no_pending_responses()
 
 
 def _apply(stubbed: Stubbed, **kwargs: Any) -> bool:
@@ -884,6 +947,104 @@ def test_a_dry_run_deploy_makes_no_bucket_and_uploads_nothing(stubbed, term, mon
     assert said[-1] == "Dry run: nothing was changed"
 
 
+def _image_spec(tmp_path: Path) -> spec.Spec:
+    functions = {"work": {"memory": 1024, "dockerfile": "Dockerfile", "architecture": "x86_64"}}
+    raw = {"project": "proj", "workspace": ".", "functions": functions}
+    return spec.parse(raw, base=tmp_path)
+
+
+@pytest.fixture
+def docker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A `docker` that builds an image with `IMAGE_TAG`'s ID, and logs each command it's given."""
+    log = tmp_path / "docker.log"
+    script = tmp_path / "bin" / "docker"
+    script.parent.mkdir()
+    script.write_text(
+        f"""#!/bin/sh
+echo "$@" >> {log}
+case $1 in
+  login) cat >> {log}; echo >> {log} ;;
+  build) while [ "$1" != --iidfile ]; do shift; done; echo sha256:0123456789abcdef99 > "$2" ;;
+esac
+"""
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(script.parent), prepend=":")
+    return log
+
+
+def _deploy_image(
+    stubbed: Stubbed, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pushed: list[str] | None
+) -> None:
+    """Deploys `_image_spec` for the first time, its repository holding the tags `pushed`."""
+    zips = {"dispatcher": _zips(tmp_path)["dispatcher"]}
+    stubbed.code_bucket(exists=True)
+    stubbed.zip_exists(build.code_key("proj", "dispatcher", zips["dispatcher"]))
+    stubbed.login()
+    stubbed.images(pushed)
+    stubbed.no_stack()
+    stubbed.no_stack()
+    image = {
+        "ParameterKey": "WorkImageUri",
+        "ParameterValue": f"{REGISTRY}/{REPOSITORY}:{IMAGE_TAG}",
+    }
+    stubbed.change_set("CREATE", parameters=[*_parameters(stubbed, zips), image])
+    stubbed.described_change_set()
+    if pushed is None:
+        stubbed.create_repository()
+    stubbed.execute()
+    stubbed.settles("CREATE_COMPLETE")
+    monkeypatch.setattr(build, "build", lambda *_: zips)
+    cli._deploy(_image_spec(tmp_path), None, from_source=True)
+
+
+def test_a_first_deploy_of_an_image_builds_it_and_pushes_it_to_a_new_repository(
+    stubbed, term, monkeypatch, tmp_path, docker
+):
+    _deploy_image(stubbed, monkeypatch, tmp_path, pushed=None)
+
+    built, login, password, tagged, pushed = docker.read_text().splitlines()
+    assert "--platform linux/amd64" in built
+    assert built.endswith(f"--file {tmp_path / 'Dockerfile'} {tmp_path}")
+    assert login == f"login --username AWS --password-stdin {REGISTRY}"
+    assert password == "password"
+    uri = f"{REGISTRY}/{REPOSITORY}:{IMAGE_TAG}"
+    assert tagged == f"tag sha256:0123456789abcdef99 {uri}"
+    assert pushed == f"push --quiet {uri}"
+    said = term.lines()
+    assert said.index(f"  Push {uri}") < said.index("Continue?")
+
+
+def test_an_image_already_pushed_isnt_pushed_again(stubbed, term, monkeypatch, tmp_path, docker):
+    _deploy_image(stubbed, monkeypatch, tmp_path, pushed=[IMAGE_TAG])
+
+    assert [line.split()[0] for line in docker.read_text().splitlines()] == ["build"]
+
+
+def test_delete_deletes_a_project_s_images(stubbed, term, tmp_path):
+    stubbed.no_stack()
+    stubbed.code_bucket(exists=False)
+    stubbed.images([IMAGE_TAG])
+    stubbed.delete_repository()
+
+    cli._delete(_image_spec(tmp_path), None)
+
+    assert f"  Delete repository {REPOSITORY} and its 1 images" in term.lines()
+
+
+def test_list_shows_a_project_s_images(stubbed, capsys, tmp_path):
+    stubbed.no_stack()
+    stubbed.code_bucket(exists=False)
+    stubbed.images([IMAGE_TAG])
+
+    cli._list(_image_spec(tmp_path), None)
+
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        f"Images in {REPOSITORY}:",
+        f"  {IMAGE_TAG}",
+    ]
+
+
 def _delete(term: Terminal) -> list[str]:
     cli._delete(_spec(), None)
     return term.lines()
@@ -1119,6 +1280,15 @@ def test_a_spec_outside_an_installed_package_has_no_release(tmp_path):
     project = dataclasses.replace(_spec(), release_url="https://x/v{version}")
 
     with pytest.raises(SpecError, match="outside an installed package"):
+        release.url(project)
+
+
+def test_a_project_with_an_image_has_no_release(tmp_path):
+    project = dataclasses.replace(
+        _image_spec(tmp_path), release_url="https://x/v{version}", distribution="map-lambda"
+    )
+
+    with pytest.raises(SpecError, match="work is a container image"):
         release.url(project)
 
 

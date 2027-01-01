@@ -192,6 +192,37 @@ uv run python -m map_lambda.deploy deploy --from-source
 
 A plain `deploy` from a checkout refuses to use a release's zips, as they needn't match the checked-out code. `list` and `delete` work from a checkout as `uv run python -m map_lambda.deploy list` and `uv run python -m map_lambda.deploy delete`.
 
+### Deploying a worker as a container image
+
+A worker is deployed as a zip of one binary by default. One that needs more, such as shared libraries, Python, or a file over Lambda's 250 MB limit for zips, can be a container image of up to 10 GB instead. Name its Dockerfile in the project's deploy spec, the TOML file that lists its functions:
+
+```toml
+workspace = "rust"
+
+[functions.work]
+memory = 1024
+dockerfile = "rust/work/Dockerfile"
+architecture = "x86_64"   # or "arm64", the default
+```
+
+Both paths are relative to the spec, and the image is built with `workspace` as its context. Its entrypoint has to be a Lambda runtime, which a worker written with the `lambda_runtime` crate already is:
+
+```dockerfile
+FROM rust:1-bookworm AS build
+COPY . /src
+WORKDIR /src
+RUN cargo build --release --locked --package work
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y ca-certificates
+COPY --from=build /src/target/release/work /usr/local/bin/work
+ENTRYPOINT ["work"]
+```
+
+`deploy --from-source` then builds the image with [Docker](https://docs.docker.com/get-docker/), and pushes it to a repository for the project in ECR, AWS's container registry, which `delete` removes. An image can't be deployed from a release. ECR charges for the images it stores, and keeps earlier deploys' images until the project is deleted.
+
+Lambda can't turn a function from a zip into an image, or back: `delete` the project first, or give the worker a new name.
+
 <!-- --8<-- [end:deployment] -->
 
 ## Building and testing map-lambda
