@@ -40,6 +40,10 @@ def code_parameter(binary: str) -> str:
     return logical_id(binary, "CodeKey")
 
 
+def image_parameter(name: str) -> str:
+    return logical_id(name, "ImageUri")
+
+
 def template(spec: Spec, buckets: list[str]) -> dict[str, Any]:
     """
     The whole stack. Roles are left unnamed, so the same project can be deployed in
@@ -80,6 +84,7 @@ def template(spec: Spec, buckets: list[str]) -> dict[str, Any]:
         "Parameters": {
             BUCKET_PARAMETER: {"Type": "String"},
             **{code_parameter(binary): {"Type": "String"} for binary in spec.binaries},
+            **{image_parameter(f.name): {"Type": "String"} for f in spec.images},
         },
         "Resources": resources,
         "Outputs": {
@@ -111,19 +116,31 @@ def _add_function(
         "DependsOn": log_group,
         "Properties": {
             "FunctionName": name,
-            "Runtime": "provided.al2023",
-            "Architectures": ["arm64"],
-            "Handler": "bootstrap",
+            "Architectures": [function.architecture],
             "MemorySize": memory,
             "Timeout": function.timeout,
             "Role": {"Fn::GetAtt": [role, "Arn"]},
-            "Code": {
-                "S3Bucket": {"Ref": BUCKET_PARAMETER},
-                "S3Key": {"Ref": code_parameter(function.binary)},
-            },
+            **_code(function),
         },
     }
     return resource
+
+
+def _code(function: Function) -> dict[str, Any]:
+    """The properties saying what a function runs: an image, or a binary in a zip."""
+    if function.dockerfile is not None:
+        return {
+            "PackageType": "Image",
+            "Code": {"ImageUri": {"Ref": image_parameter(function.name)}},
+        }
+    return {
+        "Runtime": "provided.al2023",
+        "Handler": "bootstrap",
+        "Code": {
+            "S3Bucket": {"Ref": BUCKET_PARAMETER},
+            "S3Key": {"Ref": code_parameter(function.binary)},
+        },
+    }
 
 
 def _role(policies: list[dict[str, Any]]) -> dict[str, Any]:

@@ -22,6 +22,8 @@ LAMBDA_MEMORY_RANGE = range(128, 10241)
 
 LAMBDA_MAX_NAME = 64
 
+ARCHITECTURES = ("arm64", "x86_64")
+
 _NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -56,6 +58,9 @@ class Function:
     sizes: tuple[int, ...] = ()
     """The sizes deployed with a suffix, from a list of them."""
     bucket_access: tuple[BucketAccess, ...] = ()
+    dockerfile: Path | None = None
+    """Builds it as a container image, rather than `package` and `binary` as a zip."""
+    architecture: str = "arm64"
 
     def deployed(self, project: str) -> list[tuple[str, int]]:
         """Each deployed name, with its memory, in the client's naming convention."""
@@ -93,8 +98,14 @@ class Spec:
 
     @property
     def binaries(self) -> dict[str, str]:
-        """Each binary to build, with its package."""
-        return {f.binary: f.package for f in (*self.dispatchers, *self.functions)}
+        """Each binary to build into a zip, with its package."""
+        zipped = (f for f in self.functions if f.dockerfile is None)
+        return {f.binary: f.package for f in (*self.dispatchers, *zipped)}
+
+    @property
+    def images(self) -> tuple[Function, ...]:
+        """The functions deployed as container images."""
+        return tuple(f for f in self.functions if f.dockerfile is not None)
 
     @property
     def dispatchers(self) -> tuple[Function, ...]:
@@ -102,7 +113,7 @@ class Spec:
 
 
 def load(path: Path) -> Spec:
-    """Read a spec file. `workspace` in it is relative to the file."""
+    """Read a spec file. `workspace` and each `dockerfile` in it are relative to the file."""
     with open(path, "rb") as f:
         raw = tomllib.load(f)
     project = parse(raw, base=path.parent, distribution=distribution_of(path))
@@ -191,7 +202,7 @@ def parse(raw: dict[str, Any], base: Path, distribution: str | None = None) -> S
             raise SpecError("a function can't be called 'dispatcher'")
         if not isinstance(table, dict):
             raise SpecError(f"functions.{name} must be a table")
-        functions.append(_function(name, table))
+        functions.append(_function(name, table, base=base))
     if not functions:
         raise SpecError("the spec has no functions")
     _refuse_unknown(raw, "the spec")
@@ -221,6 +232,8 @@ def _dispatcher(name: str, table: dict[str, Any], *, where: str, **defaults: Any
         raise SpecError(f"{where}: a dispatcher takes one memory size")
     if dispatcher.bucket_access:
         raise SpecError(f"{where}: a dispatcher can't have bucket_access: only workers touch data")
+    if dispatcher.dockerfile is not None:
+        raise SpecError(f"{where}: a dispatcher can't be a container image: only workers can")
     return dispatcher
 
 
@@ -229,6 +242,7 @@ def _function(
     table: dict[str, Any],
     *,
     where: str | None = None,
+    base: Path = Path(),
     default_package: str | None = None,
     default_binary: str | None = None,
     default_memory: int | None = None,
@@ -238,6 +252,16 @@ def _function(
     if not _NAME.match(name):
         raise SpecError(f"{where}: names must be lowercase letters, digits and hyphens")
     table = dict(table)
+    dockerfile = _take(table, "dockerfile", str)
+    architecture = _take(table, "architecture", str) or ARCHITECTURES[0]
+    if architecture not in ARCHITECTURES:
+        raise SpecError(f"{where}: architecture must be {' or '.join(ARCHITECTURES)}")
+    if dockerfile is None and architecture != "arm64":
+        raise SpecError(f"{where}: only a function with a dockerfile can be {architecture}")
+    if dockerfile is not None and (unused := {"package", "binary"} & table.keys()):
+        raise SpecError(
+            f"{where}: {min(unused)} isn't used with a dockerfile, which says what to build"
+        )
     package = _take(table, "package", str) or default_package or name
     binary = _take(table, "binary", str) or default_binary or name
 
@@ -276,6 +300,8 @@ def _function(
         sizes=sizes if isinstance(memory, list) else (),
         timeout=timeout,
         bucket_access=tuple(access),
+        dockerfile=None if dockerfile is None else (base / dockerfile).resolve(),
+        architecture=architecture,
     )
 
 

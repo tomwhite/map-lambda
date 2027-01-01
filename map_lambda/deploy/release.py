@@ -35,6 +35,11 @@ def write(spec: Spec, zips: dict[str, Path], out: Path) -> list[Path]:
 
 def url(spec: Spec) -> str:
     """The release matching the installed version of the distribution holding the spec."""
+    if spec.images:
+        raise SpecError(
+            f"{spec.images[0].name} is a container image, which a release doesn't have: "
+            "deploy with --from-source"
+        )
     if spec.release_url is None:
         raise SpecError(f"{spec.project} has no release_url: deploy with --from-source")
     if spec.distribution is None:

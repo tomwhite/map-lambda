@@ -14,7 +14,7 @@ from typing import Any
 
 import click
 
-from . import aws, build, release, spec, template
+from . import aws, build, images, release, spec, template
 from .aws import DeployError, say
 from .spec import Spec, SpecError
 
@@ -74,7 +74,11 @@ def commands(spec_path: Path | None = None) -> list[click.Command]:
     region_option = click.option("--region", help=_REGION_HELP)
 
     @click.command("deploy")
-    @click.option("--from-source", is_flag=True, help="Build the zips with cargo lambda.")
+    @click.option(
+        "--from-source",
+        is_flag=True,
+        help="Build the zips with cargo lambda, and images with Docker.",
+    )
     @click.option(
         "--allow-bucket",
         "allow",
@@ -107,7 +111,7 @@ def commands(spec_path: Path | None = None) -> list[click.Command]:
     @click.option("--yes", is_flag=True, help="Don't ask first.")
     @region_option
     def delete(yes: bool, region: str | None) -> None:
-        """Delete the project's stack and zips, but no data."""
+        """Delete the project's stack, zips and images, but no data."""
         with _errors():
             _delete(project(), resolved(region), yes=yes)
 
@@ -182,6 +186,7 @@ def _deploy(
     with tempfile.TemporaryDirectory(prefix="map-lambda-") as lambda_dir:
         get = build.build if from_source else release.download
         zips = get(project, Path(lambda_dir))
+        built = images.build(project)
         keys = {
             binary: build.code_key(project.project, binary, path) for binary, path in zips.items()
         }
@@ -195,6 +200,23 @@ def _deploy(
             or not aws.object_exists(clients.s3, bucket, keys[binary], clients.account)
         ]
 
+        uris: dict[str, str] = {}
+        pushes: list[tuple[str, str]] = []
+        new_repository = False
+        if built:
+            registry = images.registry(clients.ecr)
+            uris = {
+                name: images.uri(registry, project.project, name, image)
+                for name, image in built.items()
+            }
+            pushed = images.tags(clients.ecr, project.project)
+            new_repository = pushed is None
+            pushes = [
+                (built[name], uri)
+                for name, uri in uris.items()
+                if uri.rpartition(":")[2] not in (pushed or [])
+            ]
+
         def prepare() -> None:
             if new_bucket:
                 with aws.step(f"Creating bucket {bucket}"):
@@ -202,6 +224,12 @@ def _deploy(
             for key, path in uploads:
                 with aws.step(f"Uploading {key} ({path.stat().st_size / 1e6:.1f} MB)"):
                     aws.upload(clients.s3, bucket, key, path, clients.account)
+            if new_repository:
+                with aws.step(f"Creating repository {images.repository(project.project)}"):
+                    images.create_repository(clients.ecr, project.project)
+            for image, uri in pushes:
+                with aws.step(f"Pushing {uri}"):
+                    images.push(registry, image, uri)
 
         current = aws.describe(clients.cfn, project.project)
         allowed = [] if current is None else current.buckets
@@ -210,9 +238,16 @@ def _deploy(
             {"ParameterKey": template.code_parameter(binary), "ParameterValue": key}
             for binary, key in keys.items()
         ]
+        parameters += [
+            {"ParameterKey": template.image_parameter(name), "ParameterValue": uri}
+            for name, uri in uris.items()
+        ]
         say(f"Deploying {project.project} to account {clients.account}, {clients.region}")
         before = [f"Create bucket {bucket}"] if new_bucket else []
         before += [f"Upload {key} ({path.stat().st_size / 1e6:.1f} MB)" for key, path in uploads]
+        if new_repository:
+            before.append(f"Create repository {images.repository(project.project)}")
+        before += [f"Push {uri}" for _, uri in pushes]
         before += [f"Allow the workers to use {b}" for b in buckets if b not in allowed]
         stack = template.template(project, buckets)
         if aws.apply(
@@ -240,7 +275,9 @@ def _delete(project: Spec, region: str | None, *, yes: bool = False) -> None:
         if has_bucket
         else []
     )
-    if stack is None and not has_bucket:
+    # Asked only for a project with images, as others' credentials needn't allow ECR.
+    pushed = images.tags(clients.ecr, project.project) if project.images else None
+    if stack is None and not has_bucket and pushed is None:
         say(f"There is nothing of {project.project} in {clients.region}")
         return
 
@@ -252,6 +289,10 @@ def _delete(project: Spec, region: str | None, *, yes: bool = False) -> None:
         steps.append(f"Delete its {len(zips)} zips from {bucket}")
     if has_bucket:
         steps.append(f"Delete {bucket}, unless other projects' zips are in it")
+    if pushed is not None:
+        steps.append(
+            f"Delete repository {images.repository(project.project)} and its {len(pushed)} images"
+        )
     for step in steps:
         say(f"  {click.style(step, fg='red')}")
     if not aws.confirm("Continue?", yes=yes):
@@ -264,6 +305,8 @@ def _delete(project: Spec, region: str | None, *, yes: bool = False) -> None:
         left = aws.delete_bucket_if_empty(clients.s3, bucket, clients.account)
         if left:
             say(f"Kept {bucket}, which still holds {', '.join(left)}")
+    if pushed is not None:
+        images.delete_repository(clients.ecr, project.project)
     say(click.style("Removed", fg="green"))
 
 
@@ -277,7 +320,8 @@ def _list(project: Spec, region: str | None) -> None:
         else []
     )
     where = f"account {clients.account}, {clients.region}"
-    if stack is None and not zips:
+    pushed = (images.tags(clients.ecr, project.project) if project.images else None) or []
+    if stack is None and not zips and not pushed:
         click.echo(f"There is nothing of {project.project} in {where}")
         return
     if stack is None:
@@ -294,6 +338,10 @@ def _list(project: Spec, region: str | None) -> None:
         click.echo(f"Zips in {bucket}:")
         for key in zips:
             click.echo(f"  {key}")
+    if pushed:
+        click.echo(f"Images in {images.repository(project.project)}:")
+        for tag in pushed:
+            click.echo(f"  {tag}")
 
 
 def _allow_bucket(
@@ -347,4 +395,5 @@ class _Clients:
         self.region: str = session.region_name
         self.cfn: Any = session.client("cloudformation")
         self.s3: Any = session.client("s3")
+        self.ecr: Any = session.client("ecr")
         self.account: str = session.client("sts").get_caller_identity()["Account"]
